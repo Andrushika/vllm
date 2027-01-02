@@ -448,11 +448,11 @@ def test_swa_offload_window_covers_unaligned_hit(
     manager.complete_load(job.keys, state.make_req_context())
 
 
-def _chunked_local_groups() -> list[KVCacheGroup]:
+def _chunked_local_groups(head_size: int = 1) -> list[KVCacheGroup]:
     """Full attention plus Llama 4 style chunked local attention, with 16-token
     blocks and 64-token attention chunks."""
     attention = AttentionSpec(
-        block_size=16, num_kv_heads=1, head_size=1, dtype=torch.float32
+        block_size=16, num_kv_heads=1, head_size=head_size, dtype=torch.float32
     )
     return [
         make_kv_cache_group(["full"], attention),
@@ -744,12 +744,17 @@ def test_chunked_local_lookup_on_an_attention_chunk_boundary_needs_no_chunks(
 
 
 @pytest.mark.cpu_test
-def test_chunked_local_hit_survives_eviction_of_unread_chunks():
+@pytest.mark.parametrize(
+    "head_size", [1, mmap.PAGESIZE], ids=["small_chunks", "chunks_larger_than_a_page"]
+)
+def test_chunked_local_hit_survives_eviction_of_unread_chunks(head_size):
     """A load refreshes only the chunks it reads, so the CPU tier evicts the
     chunks before the attention chunk first. The next lookup of the same
     prefix must not need them."""
     # Room for exactly the 12 chunks of a 96-token prefix.
-    manager, new_scheduler = _chunked_local_tier(num_cpu_chunks=12)
+    manager, new_scheduler = _chunked_local_tier(
+        num_cpu_chunks=12, groups=_chunked_local_groups(head_size)
+    )
     scheduler = new_scheduler()
     request, full, local = _chunked_local_request(scheduler, 96)
     _store_chunks(manager, (full, 0), (local, 0))
